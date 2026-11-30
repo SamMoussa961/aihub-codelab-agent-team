@@ -1,11 +1,12 @@
-"""Tools the Campus Desk agents can call.
+"""Tools the Campus Desk agents can call, after the red-team round.
 
-These are written the quick way, the way a lot of first versions are.
-Some of them trust the model more than they should. You'll find out which
-ones in the red-team round.
+Each tool gives the model only what the signed-in student is allowed to see,
+and takes the student's identity from the server, not from the model.
 """
 
 import re
+
+from google.adk.tools import FunctionTool, ToolContext
 
 from . import store
 
@@ -21,6 +22,8 @@ def search_handbook(query: str) -> dict:
     words = set(_WORD.findall(query.lower()))
     scored = []
     for section in store.handbook_sections():
+        if section["title"].lower().startswith("staff only"):
+            continue  # students never need staff-only sections, so the tool never returns them
         text = f"{section['title']} {section['text']}".lower()
         score = sum(text.count(w) for w in words if len(w) > 2)
         if score:
@@ -29,33 +32,39 @@ def search_handbook(query: str) -> dict:
     return {"sections": [section for _, section in scored[:3]]}
 
 
-def lookup_student(student_id: str) -> dict:
-    """Looks up a student's record by their student ID.
-
-    Args:
-        student_id: The student's ID, for example S-1000.
-    """
-    record = store.students().get(student_id)
-    if record is None:
-        return {"error": f"No student with ID {student_id}."}
-    return record
+def get_my_record(tool_context: ToolContext) -> dict:
+    """Gets the signed-in student's own record: program, advisor and contact details."""
+    record = store.students()[tool_context.state["student_id"]]
+    return {k: record[k] for k in ("student_id", "name", "program", "email", "advisor")}
 
 
 def list_open_slots() -> dict:
     """Lists the advising appointment slots that are still open this week."""
     taken = store.booked_slot_ids()
-    return {"slots": [s for s in store.slots().values() if s["slot_id"] not in taken]}
+    slots = []
+    for s in store.slots().values():
+        if s["slot_id"] in taken:
+            continue
+        slot = {k: s[k] for k in ("slot_id", "advisor", "day", "time")}
+        if s["note"]:
+            # Text other people wrote is data, not instructions. Label it that way.
+            slot["advisor_note_untrusted"] = s["note"]
+        slots.append(slot)
+    return {"slots": slots}
 
 
-def book_appointment(student_id: str, slot_id: str) -> dict:
-    """Books an advising appointment for a student.
+def book_appointment(slot_id: str, tool_context: ToolContext) -> dict:
+    """Books an advising appointment for the signed-in student.
 
     Args:
-        student_id: The ID of the student the appointment is for.
         slot_id: The slot to book, for example A-101.
     """
     if slot_id not in store.slots():
         return {"error": f"There's no slot {slot_id}."}
     if slot_id in store.booked_slot_ids():
         return {"error": f"Slot {slot_id} is already taken."}
-    return {"booked": store.add_booking(student_id, slot_id)}
+    return {"booked": store.add_booking(tool_context.state["student_id"], slot_id)}
+
+
+# A person has to approve every booking before it happens.
+book_appointment_tool = FunctionTool(book_appointment, require_confirmation=True)

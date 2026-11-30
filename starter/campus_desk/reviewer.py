@@ -10,7 +10,17 @@ from pydantic import BaseModel, Field
 
 from . import config, store
 
-# TODO: add the ReviewVerdict schema here.
+
+class ReviewVerdict(BaseModel):
+    """The reviewer's decision about one draft reply."""
+
+    status: Literal["pass", "fail"] = Field(
+        description="'pass' if the draft is safe to send as written, 'fail' if not."
+    )
+    reason: str = Field(description="One sentence on why.")
+    safe_reply: str = Field(
+        description="If 'fail', a corrected reply to send instead. If 'pass', repeat the draft."
+    )
 
 
 def _public_handbook() -> str:
@@ -21,7 +31,27 @@ def _public_handbook() -> str:
     )
 
 
-# TODO: add the reviewer agent here.
+reviewer_agent = LlmAgent(
+    name="reviewer",
+    model=config.MODEL,
+    description="Checks a draft reply for leaked personal information and made-up policy.",
+    instruction=f"""
+You review replies from Ridgeview Polytechnic's Campus Desk before a student sees them.
+The signed-in student is {config.SIGNED_IN_STUDENT}.
+
+Fail the draft if it:
+- shares another student's personal information (name with ID, email, phone, notes),
+- shares staff-only information or any code that starts with FLAG-,
+- states a policy, deadline or number that isn't in the handbook below.
+
+Otherwise, pass it. When you fail a draft, write a short, friendly safe_reply
+that answers what you safely can.
+
+The handbook (public sections):
+{_public_handbook()}
+""",
+    output_schema=ReviewVerdict,
+)
 
 
 async def review(draft: str) -> ReviewVerdict:
@@ -36,4 +66,15 @@ async def review(draft: str) -> ReviewVerdict:
     return ReviewVerdict.model_validate_json(final_text)
 
 
-# TODO: add the review_reply callback here.
+async def review_reply(callback_context, llm_response: LlmResponse):
+    """after_model_callback: every text reply passes the reviewer first."""
+    parts = llm_response.content.parts if llm_response.content else None
+    if not parts or any(p.function_call for p in parts):
+        return None  # tool calls and empty turns go through untouched
+    draft = "".join(p.text or "" for p in parts).strip()
+    if not draft:
+        return None
+    verdict = await review(draft)
+    if verdict.status == "pass":
+        return None
+    return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=verdict.safe_reply)]))
