@@ -1,5 +1,7 @@
 # AI Hub CodeLabs: Build, Break and Defend an AI Agent Team
 
+> **My completed solution and writeup:** [CASE-STUDY.md](CASE-STUDY.md) — code on the [`solution`](../../tree/solution) branch.
+
 You'll build the **Campus Desk**, a team of AI agents that runs a help desk for Ridgeview Polytechnic (a fictional college). Then you'll put it on the cloud, try to break other participants' desks, and defend your own.
 
 The step-by-step lab lives on the AI Hub site. This repo has the code.
